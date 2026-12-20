@@ -61,6 +61,14 @@ pub fn load(dir: &Path, id: &str) -> Result<String, String> {
     }
 }
 
+/// Whether a token is saved for `id`, without reading it.
+pub fn exists(dir: &Path, id: &str) -> bool {
+    match backend() {
+        Backend::Keychain => keychain::exists(id),
+        Backend::File => token_path(dir, id).is_file(),
+    }
+}
+
 pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
     match backend() {
         Backend::Keychain => keychain::delete(id),
@@ -174,6 +182,17 @@ mod keychain {
         }
     }
 
+    /// Looks the item up without asking for its secret: no Keychain prompt.
+    pub fn exists(id: &str) -> bool {
+        Command::new(SECURITY)
+            .args(["find-generic-password", "-s", SERVICE, "-a", id])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
     pub fn delete(id: &str) -> Result<(), String> {
         // Gone already is fine.
         let _ = Command::new(SECURITY)
@@ -215,6 +234,11 @@ mod tests {
         file_save(dir.path(), "alice@github.com", "ghp_secret").unwrap();
         let path = token_path(dir.path(), "alice@github.com");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "ghp_secret");
+        // `exists` follows the backend; the file store is the one under test here.
+        if backend() == Backend::File {
+            assert!(exists(dir.path(), "alice@github.com"));
+            assert!(!exists(dir.path(), "bob@github.com"));
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

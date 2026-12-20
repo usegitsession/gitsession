@@ -15,6 +15,8 @@
 
 pub mod account;
 pub mod credential;
+pub mod device;
+pub mod keys;
 pub mod session;
 pub mod tokens;
 pub mod verify;

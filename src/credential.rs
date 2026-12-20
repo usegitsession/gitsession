@@ -44,6 +44,7 @@ mod tests {
             name: "Alice".into(),
             email: "a@example.com".into(),
             ssh_key: None,
+            gpg_key: None,
             added: 0,
         }
     }

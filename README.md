@@ -3,15 +3,25 @@
 Several git accounts on one computer, all signed in at once. Each terminal can use a different account.
 
 ```sh
-gitsession login                      # sign in with a personal access token
-gitsession login --as work            # another account, named "work"
-eval "$(gitsession init zsh)"         # once, in ~/.zshrc (or bash, fish, powershell)
+gitsession login                          # sign in with a personal access token
+gitsession login browser                  # or: press Enter, approve in the browser
+gitsession login ssh-key                  # or: make an SSH key, add it to the account
+gitsession login gpg-key                  # sign this account's commits with a new GPG key
+gitsession login --as work                # another account, named "work"
+gitsession init --install                 # once: every new terminal can switch accounts
 
-gitsession use work                   # this terminal commits and pushes as "work"
-gitsession use alice@github.com       # another terminal uses alice at the same time
-gitsession status                     # the account this terminal uses
-gitsession off                        # back to git's own settings
+gitsession list active-accounts           # the accounts signed in, ready to switch to
+gitsession switch-account work            # this terminal commits and pushes as "work"
+gitsession switch-account alice@github.com   # another terminal uses alice at the same time
+gitsession status                         # the account this terminal uses
+gitsession off                            # back to git's own settings
 ```
+
+Signing in never signs another account out: each login adds its account, or updates it
+keeping what it had (signing alice in with a new token keeps her SSH and GPG keys).
+Logins are kept on the computer: after a restart every account is still signed in, and
+any new terminal can switch to one. Only the choice of account is per terminal: a new
+terminal starts with git's own settings until you switch it.
 
 ## Install
 
@@ -25,17 +35,35 @@ It builds on its own and needs nothing else from this repository.
 
 | Command | What it does |
 |---|---|
-| `login [--host H] [--user U] [--as NAME] [--name N] [--email E] [--ssh-key PATH] [--with-token] [--no-verify]` | Signs in an account. On GitHub and GitLab the token is checked, and the user name, name and email are read from it. |
+| `login [--host H] [--user U] [--as NAME] [--name N] [--email E] [--ssh-key PATH] [--with-token] [--no-verify]` | Signs in an account with a token. On GitHub and GitLab the token is checked, and the user name, name and email are read from it. |
+| `login browser [--client-id ID]` | Signs in through the browser. With a GitHub OAuth App (below): shows a code, opens github.com/login/device when you press Enter, and gets the token when you approve. Without one: opens the new-token page with the right boxes ticked, and you paste the token. |
+| `login ssh-key [--ssh-key PATH] [--no-passphrase]` | Makes an ed25519 key (`~/.ssh/gitsession_<account>`, or uses the one given), prints it, copies it, and lists the steps to add it (GitHub: Settings → SSH and GPG keys → New SSH key). Press Enter to open that page, and Enter again to check the host knows the key. The account then uses it for SSH remotes; it needs no token. |
+| `login gpg-key [--no-passphrase]` | Makes a GPG key for the account's name and email (ed25519, two years), prints it, copies it, and lists the steps to add it (GitHub: Settings → SSH and GPG keys → New GPG key). The account's commits and tags are then signed with it. |
 | `logout <account>` | Signs the account out and deletes its token. |
-| `list [--json]` | Lists the accounts. `*` marks the one this terminal uses. |
-| `use <account>` / `off` | Switches this terminal to an account, or back to git's own settings. Needs the shell function from `init`. |
+| `list [--json]` | Lists every account. `*` marks the one this terminal uses; an account whose token is gone says so. |
+| `list active-accounts` | Lists the accounts signed in whose token is still saved: the ones you can switch to. |
+| `switch-account <account>` / `off` | Switches this terminal to an account (also `use` or `switch`), or back to git's own settings. Needs the shell function: `init --install`. |
 | `status` | Shows the account this terminal uses. |
 | `env <account> [--shell S]` | Prints the variables, for use without the shell function: `eval "$(gitsession env work)"`. |
 | `shell <account>` | Opens a new shell that uses the account. |
 | `exec <account> -- <command>` | Runs one command as the account, for example `gitsession exec work -- git push`. |
-| `init [shell]` | Prints the shell function to add to your shell's startup file. |
+| `init [shell] [--install]` | Prints the shell function. With `--install`, adds it to your shell's startup file once (`~/.zshrc`, `~/.bash_profile` on macOS or `~/.bashrc`, fish's `config.fish`, the PowerShell profile). |
 
 An account can be named by its id (`alice@github.com`, or the `--as` name), or by its user name when only one account has it.
+
+Signing in again with `ssh-key` or `gpg-key` shows the key the account has; it never makes
+a second one, so a key already added keeps working.
+
+### Browser sign-in with your own OAuth App
+
+For the code-and-approve sign-in, gitsession needs the client ID of a GitHub OAuth App
+with Device Flow on (a client ID is not secret):
+
+1. GitHub → Settings → Developer settings → OAuth Apps → New OAuth App. Any homepage
+   and callback URL will do (Device Flow doesn't use them).
+2. Tick "Enable Device Flow", and save.
+3. Give its client ID to gitsession: `--client-id`, `GITSESSION_GITHUB_CLIENT_ID`, or build
+   it in with `GITSESSION_GITHUB_CLIENT_ID=<id> cargo install --path crates/gitsession`.
 
 ## How it works
 

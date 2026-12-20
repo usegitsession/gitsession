@@ -19,6 +19,9 @@ pub struct Account {
     /// A private key for SSH remotes, used only by this account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_key: Option<String>,
+    /// The GPG key this account's commits are signed with (its fingerprint).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpg_key: Option<String>,
     /// When it was signed in (Unix seconds).
     #[serde(default)]
     pub added: u64,
@@ -41,6 +44,9 @@ pub fn home_dir() -> PathBuf {
 pub struct Store {
     dir: PathBuf,
     pub accounts: Vec<Account>,
+    /// Why the accounts file couldn't be read, when it is there but damaged: it is then
+    /// never written over, so the accounts in it aren't lost.
+    problem: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -55,15 +61,32 @@ impl Store {
     }
 
     pub fn open_at(dir: &Path) -> Self {
-        let accounts = std::fs::read_to_string(dir.join("accounts.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str::<File>(&text).ok())
-            .unwrap_or_default()
-            .accounts;
+        let path = dir.join("accounts.json");
+        let damaged = |why: String| {
+            format!(
+                "{} can't be read ({why}). Fix it, or move it away to start again; \
+                 gitsession won't change it until then.",
+                path.display()
+            )
+        };
+        let (accounts, problem) = match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<File>(&text) {
+                Ok(file) => (file.accounts, None),
+                Err(e) => (Vec::new(), Some(damaged(e.to_string()))),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), None),
+            Err(e) => (Vec::new(), Some(damaged(e.to_string()))),
+        };
         Self {
             dir: dir.to_path_buf(),
             accounts,
+            problem,
         }
+    }
+
+    /// Why the accounts file couldn't be read, if it couldn't.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 
     pub fn dir(&self) -> &Path {
@@ -73,6 +96,9 @@ impl Store {
     /// Writes the accounts: to a file of its own first, then renamed over the old one, so
     /// a terminal reading it at the same moment never sees half of it.
     pub fn save(&self) -> Result<(), String> {
+        if let Some(problem) = &self.problem {
+            return Err(problem.clone());
+        }
         make_private_dir(&self.dir)?;
         let text = serde_json::to_string_pretty(&File {
             accounts: self.accounts.clone(),
@@ -103,7 +129,9 @@ impl Store {
             .collect();
         match matches.as_slice() {
             [one] => Ok(one),
-            [] => Err(if self.accounts.is_empty() {
+            [] => Err(if let Some(problem) = &self.problem {
+                problem.clone()
+            } else if self.accounts.is_empty() {
                 format!("No account \"{key}\": none is signed in yet (gitsession login).")
             } else {
                 format!(
@@ -125,6 +153,24 @@ impl Store {
         }
     }
 
+    /// Reads the accounts, lets `change` change them, and saves them, with the accounts file
+    /// locked all along: two terminals signing in at the same moment both keep their
+    /// account, and every account already signed in stays as it is.
+    pub fn update<T>(
+        dir: &Path,
+        change: impl FnOnce(&mut Store) -> Result<T, String>,
+    ) -> Result<T, String> {
+        make_private_dir(dir)?;
+        let _lock = Lock::take(&dir.join("accounts.lock"))?;
+        let mut store = Self::open_at(dir);
+        if let Some(problem) = store.problem() {
+            return Err(problem.to_string());
+        }
+        let out = change(&mut store)?;
+        store.save()?;
+        Ok(out)
+    }
+
     /// Adds `account`, or replaces the one with the same id.
     pub fn upsert(&mut self, account: Account) {
         match self.accounts.iter_mut().find(|a| a.id == account.id) {
@@ -136,6 +182,49 @@ impl Store {
     pub fn remove(&mut self, id: &str) -> Option<Account> {
         let i = self.accounts.iter().position(|a| a.id == id)?;
         Some(self.accounts.remove(i))
+    }
+}
+
+/// A lock file, taken while the accounts are changed; removed when dropped.
+struct Lock(PathBuf);
+
+impl Lock {
+    fn take(path: &Path) -> Result<Self, String> {
+        let started = std::time::Instant::now();
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(_) => return Ok(Self(path.to_path_buf())),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // A lock left by a program that stopped halfway is old: take it over.
+                    let stale = std::fs::metadata(path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > std::time::Duration::from_secs(30));
+                    if stale {
+                        let _ = std::fs::remove_file(path);
+                    } else if started.elapsed() > std::time::Duration::from_secs(10) {
+                        return Err(format!(
+                            "Another gitsession is changing the accounts ({} is there). Try again.",
+                            path.display()
+                        ));
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                }
+                Err(e) => return Err(format!("Could not lock the accounts: {e}")),
+            }
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -183,6 +272,7 @@ mod tests {
             name: user.into(),
             email: format!("{user}@example.com"),
             ssh_key: None,
+            gpg_key: None,
             added: 0,
         }
     }
@@ -225,6 +315,61 @@ mod tests {
         assert_eq!(store.accounts[0].email, "new@example.com");
         assert!(store.remove("a").is_some());
         assert!(store.remove("a").is_none());
+    }
+
+    #[test]
+    fn a_damaged_accounts_file_is_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.json");
+        let damaged = "{ \"accounts\": [, { \"id\": \"alice@github.com\" } ] }";
+        std::fs::write(&path, damaged).unwrap();
+        let mut store = Store::open_at(dir.path());
+        assert!(store.problem().unwrap().contains("can't be read"));
+        assert!(store.find("alice").unwrap_err().contains("can't be read"));
+        store.upsert(account("bob@github.com", "bob", "github.com"));
+        assert!(store.save().is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            damaged,
+            "left as it was"
+        );
+
+        // No file yet is no problem.
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(Store::open_at(fresh.path()).problem().is_none());
+    }
+
+    #[test]
+    fn sign_ins_at_the_same_moment_all_keep_their_account() {
+        let dir = tempfile::tempdir().unwrap();
+        Store::update(dir.path(), |s| {
+            s.upsert(account("first", "first", "github.com"));
+            Ok(())
+        })
+        .unwrap();
+        let threads: Vec<_> = (0..16)
+            .map(|i| {
+                let dir = dir.path().to_path_buf();
+                std::thread::spawn(move || {
+                    Store::update(&dir, |s| {
+                        let name = format!("user{i}");
+                        s.upsert(account(&name, &name, "github.com"));
+                        Ok(())
+                    })
+                    .unwrap()
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let store = Store::open_at(dir.path());
+        assert_eq!(store.accounts.len(), 17, "none lost");
+        assert!(store.find("first").is_ok());
+        assert!(
+            !dir.path().join("accounts.lock").exists(),
+            "the lock is let go"
+        );
     }
 
     #[test]
