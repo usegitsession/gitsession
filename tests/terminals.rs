@@ -86,7 +86,12 @@ fn run(mut c: Command, input: Option<&str>) -> Output {
         use std::io::Write;
         let mut stdin = child.stdin.take().unwrap();
         if let Some(i) = input {
-            stdin.write_all(i.as_bytes()).unwrap();
+            // A program may exit without reading its input (login stops before it reads
+            // the token when the accounts file is damaged): what it did is in its output.
+            match stdin.write_all(i.as_bytes()) {
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+                other => other.unwrap(),
+            }
         }
     }
     child.wait_with_output().unwrap()
