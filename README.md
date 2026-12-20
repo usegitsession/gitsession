@@ -25,11 +25,52 @@ terminal starts with git's own settings until you switch it.
 
 ## Install
 
+macOS and Linux:
+
 ```sh
-cargo install --path crates/gitsession
+curl -fsSL https://github.com/usegitsession/gitsession/releases/latest/download/install.sh | sh
 ```
 
-It builds on its own and needs nothing else from this repository.
+Windows (PowerShell):
+
+```powershell
+irm https://github.com/usegitsession/gitsession/releases/latest/download/install.ps1 | iex
+```
+
+The installer downloads the build for your system from
+[usegitsession/gitsession](https://github.com/usegitsession/gitsession/releases), checks
+its SHA-256, and puts `gitsession` in `~/.local/bin` (Windows:
+`%LOCALAPPDATA%\Programs\gitsession`, added to your PATH). It then runs
+`gitsession init --install`, which adds one line to your shell's startup file so every
+new terminal can switch accounts. Open a new terminal afterwards.
+
+Settings, given to `sh` (`curl ... | GITSESSION_VERSION=v0.1.0 sh`) or set in PowerShell
+first (`$env:GITSESSION_VERSION = 'v0.1.0'`):
+
+| Variable | |
+|---|---|
+| `GITSESSION_VERSION` | the release to install, such as `v0.1.0` (default: the latest) |
+| `GITSESSION_BIN_DIR` | where the program goes |
+| `GITSESSION_NO_SHELL_SETUP=1` | leave the shell's startup file alone |
+
+Running the installer again updates gitsession; the startup file keeps its one line.
+
+From the source, with Rust: `cargo install --path crates/gitsession`. It builds on its
+own and needs nothing else from this repository.
+
+### Releasing
+
+`.github/workflows/gitsession-release.yml` builds macOS (Apple silicon and Intel), Linux
+(x64 and arm64, static) and Windows, and publishes them with the installers to
+usegitsession/gitsession:
+
+```sh
+# after setting version = "X.Y.Z" in crates/gitsession/Cargo.toml, on main:
+git tag gitsession-vX.Y.Z && git push origin gitsession-vX.Y.Z
+```
+
+It needs the repository secret `GITSESSION_RELEASE_TOKEN`: a fine-grained token, owner
+`usegitsession`, access to `usegitsession/gitsession` only, Contents: Read and write.
 
 ## Commands
 

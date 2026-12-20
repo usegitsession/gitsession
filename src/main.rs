@@ -554,8 +554,13 @@ fn as_account(mut cmd: std::process::Command, account: &Account) -> std::process
     cmd
 }
 
-/// The startup file `shell` reads in every new terminal.
+/// The startup file `shell` reads in every new terminal. `GITSESSION_STARTUP_FILE` names
+/// another (the Windows installer gives PowerShell's own `$PROFILE`, which differs
+/// between Windows PowerShell 5.1 and PowerShell 7).
 fn startup_file(shell: Shell, name: &str) -> Result<PathBuf, String> {
+    if let Some(file) = std::env::var_os("GITSESSION_STARTUP_FILE").filter(|f| !f.is_empty()) {
+        return Ok(PathBuf::from(file));
+    }
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
