@@ -296,8 +296,9 @@ fn arg_help(a: &Arg) -> String {
         .into_iter()
         .filter(|v| !v.is_hide_set())
         .collect();
-    // The values of a choice (login's method, list's which), one a line.
-    if a.is_positional() && !possible.is_empty() {
+    // The values of a choice (login's method, list's which), one a line, when they say
+    // what they do: bare names (completions' shells) are already in the help text.
+    if a.is_positional() && possible.iter().any(|v| v.get_help().is_some()) {
         let width = possible
             .iter()
             .map(|v| v.get_name().len())
@@ -395,6 +396,17 @@ mod tests {
         assert!(
             !page.contains("credential"),
             "the hidden command is not shown"
+        );
+        // The section of `completions`, up to its examples.
+        let completions = page
+            .split('─')
+            .find(|s| s.trim_start().starts_with("gitsession completions"))
+            .unwrap();
+        let completions = completions.split("Examples:").next().unwrap();
+        assert_eq!(
+            completions.matches("elvish").count(),
+            1,
+            "values without a description aren't listed again:\n{completions}"
         );
     }
 
