@@ -39,7 +39,15 @@ It builds on its own and needs nothing else from this repository.
 | `login browser [--client-id ID]` | Signs in through the browser. With a GitHub OAuth App (below): shows a code, opens github.com/login/device when you press Enter, and gets the token when you approve. Without one: opens the new-token page with the right boxes ticked, and you paste the token. |
 | `login ssh-key [--ssh-key PATH] [--no-passphrase]` | Makes an ed25519 key (`~/.ssh/gitsession_<account>`, or uses the one given), prints it, copies it, and lists the steps to add it (GitHub: Settings → SSH and GPG keys → New SSH key). Press Enter to open that page, and Enter again to check the host knows the key. The account then uses it for SSH remotes; it needs no token. |
 | `login gpg-key [--no-passphrase]` | Makes a GPG key for the account's name and email (ed25519, two years), prints it, copies it, and lists the steps to add it (GitHub: Settings → SSH and GPG keys → New GPG key). The account's commits and tags are then signed with it. |
-| `logout <account>` | Signs the account out and deletes its token. |
+| `logout <account>` (or `signout`) | Signs out one account, named as `list active-accounts` shows it, and deletes its token. The other accounts stay signed in; its SSH and GPG keys are kept. |
+| `logout --all` | Signs out every account. |
+| `check [account]` (or `doctor`) | Checks that each account still works: its token with GitHub or GitLab, its SSH key with `ssh -T`, its GPG key in your keyring. Exits with an error if something doesn't. |
+| `token <account>` | Prints the account's token, for other tools: `GH_TOKEN=$(gitsession token work) gh pr list`. |
+| `edit <account> [--name] [--email] [--user] [--ssh-key PATH \| --no-ssh-key] [--gpg-key FPR \| --no-gpg-key]` | Changes an account's details; the rest stays. |
+| `rename <account> <new-name>` (or `mv`) | Gives an account a new name; its token goes with it. |
+| `pin <account>` / `unpin` | Makes the repository you're in use an account in every terminal, and in the IDE when it is on "Git's own settings". The settings go in `.git/gitsession.config`, which the repository's config includes, so its own settings come back with `unpin`. A terminal switched to an account still uses that one. |
+| `completions <shell>` | Prints tab completion for bash, zsh, fish, PowerShell or elvish. |
+| `help [command]` | Every command, its arguments and examples; or one command in full. `gitsession` on its own shows the same page. |
 | `list [--json]` | Lists every account. `*` marks the one this terminal uses; an account whose token is gone says so. |
 | `list active-accounts` | Lists the accounts signed in whose token is still saved: the ones you can switch to. |
 | `switch-account <account>` / `off` | Switches this terminal to an account (also `use` or `switch`), or back to git's own settings. Needs the shell function: `init --install`. |

@@ -666,3 +666,236 @@ fn login_browser_opens_githubs_token_page_when_no_oauth_app_is_set() {
         "{said}"
     );
 }
+
+#[test]
+fn logout_signs_out_the_account_named_in_the_list_and_keeps_the_others() {
+    let s = Sandbox::new();
+    s.login("alice", "github.com", "ghp_alice", None);
+    s.login("bob", "github.com", "ghp_bob", Some("work"));
+    s.login("carol", "gitlab.com", "glpat_carol", None);
+    let list = |s: &Sandbox| {
+        let mut c = s.cmd(EXE);
+        c.args(["list", "active-accounts"]);
+        text(&run(c, None).stdout)
+    };
+
+    // The name from the first column of the list.
+    let mut c = s.cmd(EXE);
+    c.args(["logout", "work"]);
+    let out = run(c, None);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let now = list(&s);
+    assert!(!now.contains("work"), "{now}");
+    assert!(
+        now.contains("alice@github.com") && now.contains("carol@gitlab.com"),
+        "{now}"
+    );
+
+    // Neither an account nor --all: nothing is signed out.
+    let mut c = s.cmd(EXE);
+    c.arg("logout");
+    assert!(!run(c, None).status.success());
+    assert_eq!(list(&s), now);
+
+    let mut c = s.cmd(EXE);
+    c.args(["logout", "--all"]);
+    let out = run(c, None);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("alice@github.com") && err.contains("carol@gitlab.com"),
+        "{err}"
+    );
+    assert!(
+        !s.dir
+            .path()
+            .join("gitsession/tokens/alice@github.com")
+            .exists()
+            && !s
+                .dir
+                .path()
+                .join("gitsession/tokens/carol@gitlab.com")
+                .exists()
+    );
+    let mut c = s.cmd(EXE);
+    c.args(["list", "active-accounts"]);
+    assert!(text(&run(c, None).stdout).is_empty());
+}
+
+#[test]
+fn help_shows_every_command_and_one_command_in_full() {
+    let s = Sandbox::new();
+    for args in [&["help"][..], &[][..]] {
+        let mut c = s.cmd(EXE);
+        c.args(args);
+        let out = run(c, None);
+        assert!(out.status.success());
+        let page = text(&out.stdout);
+        for needle in [
+            "gitsession login",
+            "gitsession logout",
+            "--all",
+            "switch-account",
+            "Examples:",
+        ] {
+            assert!(page.contains(needle), "{needle} missing:\n{page}");
+        }
+    }
+    let mut c = s.cmd(EXE);
+    c.args(["help", "logout"]);
+    let page = text(&run(c, None).stdout);
+    assert!(
+        page.contains("--all") && page.contains("gitsession logout work"),
+        "{page}"
+    );
+    let mut c = s.cmd(EXE);
+    c.args(["help", "nope"]);
+    assert!(!run(c, None).status.success());
+}
+
+#[test]
+fn rename_and_edit_keep_the_token_and_change_only_what_is_asked() {
+    let s = Sandbox::new();
+    s.login("bob", "git.example.com", "tok_bob", Some("work"));
+    s.login("alice", "git.example.com", "tok_alice", None);
+    let gs = |args: &[&str]| {
+        let mut c = s.cmd(EXE);
+        c.args(args);
+        run(c, None)
+    };
+
+    let out = gs(&["rename", "work", "job"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&gs(&["token", "job"]).stdout), "tok_bob");
+    assert!(
+        !gs(&["token", "work"]).status.success(),
+        "the old name is gone"
+    );
+    assert!(
+        !gs(&["rename", "job", "alice@git.example.com"])
+            .status
+            .success(),
+        "never over another account"
+    );
+    assert!(!gs(&["rename", "job", "two words"]).status.success());
+
+    let out = gs(&["edit", "job", "--email", "bob@company.com"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!gs(&["edit", "job"]).status.success(), "nothing to change");
+    assert!(
+        !gs(&["edit", "job", "--ssh-key", "/no/such/key"])
+            .status
+            .success()
+    );
+    let list = text(&gs(&["list", "--json"]).stdout);
+    let accounts: serde_json::Value = serde_json::from_str(&list).unwrap();
+    let job = accounts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "job")
+        .unwrap();
+    assert_eq!(job["email"], "bob@company.com");
+    assert_eq!(job["name"], "bob Example", "the rest stays");
+    assert_eq!(text(&gs(&["token", "alice"]).stdout), "tok_alice");
+}
+
+#[test]
+fn a_pinned_repository_uses_its_account_until_unpinned() {
+    let s = Sandbox::new();
+    s.login("bob", "git.example.com", "tok_bob", Some("work"));
+    let repo = s.home().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let in_repo = |program: &str, args: &[&str], input: Option<&str>| {
+        let mut c = s.cmd(program);
+        c.args(args).current_dir(&repo);
+        run(c, input)
+    };
+    in_repo("git", &["init", "-q"], None);
+    in_repo("git", &["config", "user.name", "Own Name"], None);
+
+    let out = in_repo(EXE, &["pin", "work"], None);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&in_repo("git", &["config", "user.name"], None).stdout),
+        "bob Example"
+    );
+    let fill = in_repo(
+        "git",
+        &["credential", "fill"],
+        Some("protocol=https\nhost=git.example.com\n\n"),
+    );
+    let got = text(&fill.stdout);
+    assert!(
+        got.contains("username=bob") && got.contains("password=tok_bob"),
+        "{got}"
+    );
+    assert!(text(&in_repo(EXE, &["status"], None).stdout).starts_with("work"));
+
+    // Pinning again doesn't add the include twice.
+    in_repo(EXE, &["pin", "work"], None);
+    let includes = text(
+        &in_repo(
+            "git",
+            &["config", "--local", "--get-all", "include.path"],
+            None,
+        )
+        .stdout,
+    );
+    assert_eq!(includes, "gitsession.config");
+
+    let out = in_repo(EXE, &["unpin"], None);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&in_repo("git", &["config", "user.name"], None).stdout),
+        "Own Name",
+        "the repository's own settings are back"
+    );
+    assert!(!repo.join(".git/gitsession.config").exists());
+}
+
+#[test]
+fn check_reports_what_no_longer_works() {
+    let s = Sandbox::new();
+    s.login("bob", "git.example.com", "tok_bob", Some("work"));
+    let mut c = s.cmd(EXE);
+    c.arg("check");
+    let out = run(c, None);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("✓ token saved"));
+
+    // An SSH key that has since been deleted.
+    let key = s.home().join("id_gone");
+    std::fs::write(&key, "key").unwrap();
+    let mut c = s.cmd(EXE);
+    c.args(["edit", "work", "--ssh-key"]).arg(&key);
+    assert!(run(c, None).status.success());
+    std::fs::remove_file(&key).unwrap();
+    let mut c = s.cmd(EXE);
+    c.args(["check", "work"]);
+    let out = run(c, None);
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stdout).contains("is missing"),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
+fn completions_for_each_shell() {
+    let s = Sandbox::new();
+    for (shell, mark) in [
+        ("zsh", "#compdef gitsession"),
+        ("bash", "_gitsession"),
+        ("fish", "complete -c gitsession"),
+    ] {
+        let mut c = s.cmd(EXE);
+        c.args(["completions", shell]);
+        let out = text(&run(c, None).stdout);
+        assert!(
+            out.contains(mark) && out.contains("switch-account"),
+            "{shell}: {out}"
+        );
+    }
+}

@@ -1,8 +1,10 @@
 //! `gitsession`: sign in several git accounts on one computer, and pick one per terminal.
 
+mod help;
 mod login;
+mod manage;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use gitsession::session::{self, Before, Shell};
 use gitsession::{Account, Store, credential, tokens};
 use std::io::{IsTerminal, Read};
@@ -13,16 +15,23 @@ use std::process::ExitCode;
 #[command(
     name = "gitsession",
     version,
+    disable_help_subcommand = true,
     about = "Several git accounts on one computer, one per terminal, all signed in at once.",
     after_help = "Start with:\n  \
                   gitsession login                           sign in an account (kept after a restart)\n  \
                   gitsession init --install                  once: every new terminal can switch accounts\n  \
                   gitsession list active-accounts            the accounts signed in\n  \
-                  gitsession switch-account <account>        this terminal now pushes and commits as <account>"
+                  gitsession switch-account <account>        this terminal now pushes and commits as <account>\n  \
+                  gitsession help                            every command, its arguments and examples"
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
+}
+
+/// The command line definition, for `gitsession help`.
+fn cli() -> clap::Command {
+    Cli::command()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -36,37 +45,108 @@ enum Command {
     /// Sign in an account: with a token (default), in the browser, or with a new SSH or
     /// GPG key. Accounts signed in before stay signed in.
     Login(login::LoginArgs),
-    /// Sign an account out, and delete its token.
-    Logout { account: String },
+    /// Sign an account out and delete its token; the other accounts stay signed in.
+    #[command(visible_alias = "signout")]
+    Logout {
+        /// The account, as `gitsession list active-accounts` names it.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        account: Option<String>,
+        /// Sign out every account.
+        #[arg(long)]
+        all: bool,
+    },
     /// The accounts signed in (* marks the one this terminal uses).
     /// `list active-accounts`: only those still usable (token, SSH or GPG key), ready to switch to.
     #[command(visible_alias = "ls")]
     List {
+        /// `active-accounts`: only the accounts ready to switch to.
         #[arg(value_enum)]
         which: Option<Which>,
+        /// Print the accounts as JSON, for scripts.
         #[arg(long)]
         json: bool,
     },
     /// Make this terminal use an account (needs the shell function: gitsession init --install).
     #[command(visible_aliases = ["switch", "switch-account"])]
-    Use { account: String },
+    Use {
+        /// The account, as `gitsession list active-accounts` names it.
+        account: String,
+    },
     /// Stop using an account in this terminal.
     Off,
     /// The account this terminal uses.
     #[command(visible_alias = "whoami")]
     Status,
+    /// Check that each account still works: its token with the host, its SSH key, its GPG key.
+    #[command(visible_alias = "doctor")]
+    Check {
+        /// The account to check (default: every account).
+        account: Option<String>,
+    },
+    /// Print an account's token, for scripts and other tools.
+    Token {
+        /// The account, as `gitsession list active-accounts` names it.
+        account: String,
+    },
+    /// Change an account's details: the name and email its commits use, its SSH or GPG key.
+    Edit {
+        /// The account, as `gitsession list active-accounts` names it.
+        account: String,
+        /// The name commits are signed with.
+        #[arg(long)]
+        name: Option<String>,
+        /// The email commits are signed with.
+        #[arg(long)]
+        email: Option<String>,
+        /// The user name on the host.
+        #[arg(long)]
+        user: Option<String>,
+        /// A private key for SSH remotes.
+        #[arg(long, conflicts_with = "no_ssh_key")]
+        ssh_key: Option<PathBuf>,
+        /// Stop using an SSH key (the key file stays).
+        #[arg(long)]
+        no_ssh_key: bool,
+        /// The fingerprint of a GPG key in your keyring to sign commits with.
+        #[arg(long, conflicts_with = "no_gpg_key")]
+        gpg_key: Option<String>,
+        /// Stop signing commits (the key stays in your keyring).
+        #[arg(long)]
+        no_gpg_key: bool,
+    },
+    /// Give an account a new name; its token and keys go with it.
+    #[command(visible_alias = "mv")]
+    Rename {
+        /// The account, as `gitsession list active-accounts` names it.
+        account: String,
+        /// Its new name.
+        new_name: String,
+    },
+    /// Make the repository you're in always use an account, in every terminal.
+    Pin {
+        /// The account, as `gitsession list active-accounts` names it.
+        account: String,
+    },
+    /// The repository you're in uses git's own settings again.
+    Unpin,
     /// Print the variables that make a terminal use an account: eval "$(gitsession env alice)".
     Env {
+        /// The account, as `gitsession list active-accounts` names it.
         account: String,
         /// sh, bash, zsh, fish or powershell (default: this terminal's).
         #[arg(long)]
         shell: Option<String>,
     },
     /// Open a new shell that uses an account; exit it to go back.
-    Shell { account: String },
+    Shell {
+        /// The account, as `gitsession list active-accounts` names it.
+        account: String,
+    },
     /// Run one command as an account: gitsession exec alice -- git push
     Exec {
+        /// The account, as `gitsession list active-accounts` names it.
         account: String,
+        /// The command to run and its arguments, after --.
         #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
@@ -77,6 +157,17 @@ enum Command {
         /// Add it to the shell's startup file (once), so every new terminal has it.
         #[arg(long)]
         install: bool,
+    },
+    /// Print tab completion for a shell: gitsession completions zsh > ~/.zfunc/_gitsession
+    Completions {
+        /// bash, zsh, fish, powershell or elvish.
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
+    /// Every command, its arguments and examples; or one command in full.
+    Help {
+        /// The command to show in full.
+        command: Option<String>,
     },
     /// git's credential helper (git runs this; you don't need to).
     #[command(hide = true)]
@@ -89,7 +180,11 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(cli.command) {
+    let Some(command) = cli.command else {
+        print!("{}", help::guide(&self::cli()));
+        return ExitCode::SUCCESS;
+    };
+    match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("gitsession: {e}");
@@ -116,30 +211,78 @@ fn shell_named(name: Option<&str>) -> Result<Shell, String> {
 fn run(command: Command) -> Result<(), String> {
     match command {
         Command::Login(args) => login::run(args),
-        Command::Logout { account } => {
+        Command::Logout { account, all } => {
             let store = Store::open();
-            let gone = store.find(&account)?.clone();
-            let id = gone.id.clone();
-            // The account first: if that fails, its token is still there to sign in with.
+            let gone: Vec<Account> = if all {
+                if let Some(problem) = store.problem() {
+                    return Err(problem.to_string());
+                }
+                store.accounts.clone()
+            } else {
+                let account = account.ok_or("Name the account to sign out (see gitsession list active-accounts), or give --all.")?;
+                vec![store.find(&account)?.clone()]
+            };
+            if gone.is_empty() {
+                eprintln!("No account is signed in.");
+                return Ok(());
+            }
+            // The accounts first: if that fails, their tokens are still there to sign in with.
             Store::update(store.dir(), |s| {
-                s.remove(&id);
+                for a in &gone {
+                    s.remove(&a.id);
+                }
                 Ok(())
             })?;
-            tokens::delete(store.dir(), &id)?;
-            eprintln!("Signed out {id}. Every other account stays signed in.");
-            // Keys are the user's: they may be in use elsewhere, so they stay.
-            if let Some(key) = &gone.ssh_key {
-                eprintln!(
-                    "Its SSH key stays at {key}: remove it from the account's settings and delete it if it isn't needed."
-                );
+            let here = std::env::var("GITSESSION_ACCOUNT").unwrap_or_default();
+            for a in &gone {
+                tokens::delete(store.dir(), &a.id)?;
+                signed_out(a, &here);
             }
-            if let Some(fpr) = &gone.gpg_key {
-                eprintln!(
-                    "Its GPG key {fpr} stays in your keyring: gpg --delete-secret-and-public-key {fpr} removes it."
-                );
+            if !all {
+                eprintln!("Every other account stays signed in.");
             }
-            if std::env::var("GITSESSION_ACCOUNT").is_ok_and(|a| a == id) {
-                eprintln!("This terminal still points at it: run gitsession off.");
+            Ok(())
+        }
+        Command::Check { account } => manage::check(account.as_deref()),
+        Command::Token { account } => manage::token(&account),
+        Command::Edit {
+            account,
+            name,
+            email,
+            user,
+            ssh_key,
+            no_ssh_key,
+            gpg_key,
+            no_gpg_key,
+        } => manage::edit(
+            &account,
+            manage::Changes {
+                name,
+                email,
+                user,
+                ssh_key: if no_ssh_key {
+                    Some(None)
+                } else {
+                    ssh_key.map(Some)
+                },
+                gpg_key: if no_gpg_key {
+                    Some(None)
+                } else {
+                    gpg_key.map(Some)
+                },
+            },
+        ),
+        Command::Rename { account, new_name } => manage::rename(&account, &new_name),
+        Command::Pin { account } => manage::pin(&account, &exe()),
+        Command::Unpin => manage::unpin(),
+        Command::Completions { shell } => {
+            clap_complete::generate(shell, &mut cli(), "gitsession", &mut std::io::stdout());
+            Ok(())
+        }
+        Command::Help { command } => {
+            match command {
+                None => print!("{}", help::guide(&cli())),
+                Some(name) => print!("{}", help::of_command(&cli(), &name)?),
             }
             Ok(())
         }
@@ -233,10 +376,23 @@ fn run(command: Command) -> Result<(), String> {
             Ok(())
         }
         Command::Status => {
+            let pinned = std::env::current_dir()
+                .ok()
+                .and_then(|d| manage::pinned(&d));
             let Ok(id) = std::env::var("GITSESSION_ACCOUNT") else {
-                eprintln!("This terminal uses git's own settings (no gitsession account).");
+                match pinned {
+                    Some(p) => println!(
+                        "{p} (this repository is pinned to it: gitsession unpin undoes that)"
+                    ),
+                    None => {
+                        eprintln!("This terminal uses git's own settings (no gitsession account).")
+                    }
+                }
                 return Ok(());
             };
+            if let Some(p) = pinned.filter(|p| *p != id) {
+                eprintln!("(This repository is pinned to {p}, but this terminal uses {id}.)");
+            }
             let store = Store::open();
             if let Some(problem) = store.problem() {
                 return Err(problem.to_string());
@@ -350,6 +506,24 @@ fn run(command: Command) -> Result<(), String> {
             print!("{}", credential::answer(account, &token));
             Ok(())
         }
+    }
+}
+
+/// What signing `a` out leaves behind: its keys are the user's and may be in use elsewhere.
+fn signed_out(a: &Account, here: &str) {
+    eprintln!("Signed out {}.", a.id);
+    if let Some(key) = &a.ssh_key {
+        eprintln!(
+            "  Its SSH key stays at {key}: remove it from the account's settings and delete it if it isn't needed."
+        );
+    }
+    if let Some(fpr) = &a.gpg_key {
+        eprintln!(
+            "  Its GPG key {fpr} stays in your keyring: gpg --delete-secret-and-public-key {fpr} removes it."
+        );
+    }
+    if a.id == here {
+        eprintln!("  This terminal still points at it: run gitsession off.");
     }
 }
 

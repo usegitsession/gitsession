@@ -184,11 +184,7 @@ fn ssh_command(account: &Account) -> Option<String> {
 /// the token when it needs it, so the token itself is never in the terminal's environment.
 /// `before` is what the terminal has already (`Before::from_env()`).
 pub fn terminal_env(account: &Account, exe: &Path, before: &Before) -> Vec<(String, String)> {
-    let helper = format!(
-        "!{} credential --account {}",
-        sh_quote(&exe.to_string_lossy()),
-        sh_quote(&account.id)
-    );
+    let helper = credential_helper(account, exe);
     let mut vars = vec![("GITSESSION_ACCOUNT".to_string(), account.id.clone())];
     vars.extend(config_vars(&config(account, Some(helper)), before));
     if let Some(ssh) = ssh_command(account) {
@@ -198,6 +194,26 @@ pub fn terminal_env(account: &Account, exe: &Path, before: &Before) -> Vec<(Stri
     let list = names.join(" ");
     vars.push(("GITSESSION_VARS".to_string(), list));
     vars
+}
+
+/// git's credential helper for `account`: asks `exe` (this program) for its token.
+fn credential_helper(account: &Account, exe: &Path) -> String {
+    format!(
+        "!{} credential --account {}",
+        sh_quote(&exe.to_string_lossy()),
+        sh_quote(&account.id)
+    )
+}
+
+/// The git settings that pin a repository to `account` (`gitsession pin`): the same as a
+/// terminal gets, as config entries, plus `gitsession.account` to say which account.
+pub fn repo_entries(account: &Account, exe: &Path) -> Vec<(String, String)> {
+    let mut entries = config(account, Some(credential_helper(account, exe)));
+    if let Some(ssh) = ssh_command(account) {
+        entries.push(("core.sshCommand".to_string(), ssh));
+    }
+    entries.push(("gitsession.account".to_string(), account.id.clone()));
+    entries
 }
 
 /// The variables for one git command run by a program (an IDE), with the token given to
