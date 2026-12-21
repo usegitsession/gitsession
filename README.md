@@ -103,16 +103,17 @@ An account can be named by its id (`alice@github.com`, or the `--as` name), or b
 Signing in again with `ssh-key` or `gpg-key` shows the key the account has; it never makes
 a second one, so a key already added keeps working.
 
-### Browser sign-in with your own OAuth App
+### Browser sign-in
 
-For the code-and-approve sign-in, gitsession needs the client ID of a GitHub OAuth App
-with Device Flow on (a client ID is not secret):
+`gitsession login browser` (and the IDE's "Sign in with GitHub") uses gitsession's own
+GitHub OAuth App, `Ov23li6uUx5ugJNvlB8O` in usegitsession, with Device Flow on: it shows
+a code, you approve it at github.com/login/device, and the token comes back by itself.
 
-1. GitHub → Settings → Developer settings → OAuth Apps → New OAuth App. Any homepage
-   and callback URL will do (Device Flow doesn't use them).
-2. Tick "Enable Device Flow", and save.
-3. Give its client ID to gitsession: `--client-id`, `GITSESSION_GITHUB_CLIENT_ID`, or build
-   it in with `GITSESSION_GITHUB_CLIENT_ID=<id> cargo install --path crates/gitsession`.
+To use another OAuth App (with "Enable Device Flow" ticked), give its client ID:
+`--client-id`, `GITSESSION_GITHUB_CLIENT_ID`, or build it in with
+`GITSESSION_GITHUB_CLIENT_ID=<id> cargo install --path crates/gitsession`. Setting
+`GITSESSION_GITHUB_CLIENT_ID` to nothing turns the browser sign-in off: `login browser`
+then opens GitHub's new-token page, and you paste the token.
 
 ## How it works
 

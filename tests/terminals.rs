@@ -658,7 +658,9 @@ fn signing_in_again_or_another_way_never_loses_an_account() {
 fn login_browser_opens_githubs_token_page_when_no_oauth_app_is_set() {
     let s = Sandbox::new();
     let mut c = s.cmd(EXE);
-    c.args(["login", "browser"]);
+    // gitsession's own app turned off: the token page instead.
+    c.env("GITSESSION_GITHUB_CLIENT_ID", "")
+        .args(["login", "browser"]);
     let out = run(c, None);
     let said = text(&out.stderr);
     assert!(

@@ -3,12 +3,14 @@
 //! token: nothing to copy or paste.
 //!
 //! It needs the client ID of an OAuth App with "Device Flow" turned on (a client ID is not
-//! a secret). See [`client_id`].
+//! a secret): gitsession's own, unless another is given. See [`client_id`].
 
 use std::time::{Duration, Instant};
 
-/// The OAuth App this build signs in with, if one was set when it was built
-/// (`GITSESSION_GITHUB_CLIENT_ID=... cargo build`).
+/// gitsession's OAuth App (usegitsession/gitsession on GitHub, Device Flow on).
+pub const GITSESSION_APP: &str = "Ov23li6uUx5ugJNvlB8O";
+
+/// Another OAuth App set when this build was made (`GITSESSION_GITHUB_CLIENT_ID=... cargo build`).
 const BUILT_IN_CLIENT_ID: Option<&str> = option_env!("GITSESSION_GITHUB_CLIENT_ID");
 
 /// What a browser sign-in token may do: push and pull (repo), change GitHub Actions files
@@ -16,13 +18,27 @@ const BUILT_IN_CLIENT_ID: Option<&str> = option_env!("GITSESSION_GITHUB_CLIENT_I
 pub const SCOPES: &str = "repo workflow read:user user:email";
 
 /// The client ID to use: given on the command line, else `GITSESSION_GITHUB_CLIENT_ID`,
-/// else the one this build has.
+/// else the one this build was made with, else gitsession's own app. Setting
+/// `GITSESSION_GITHUB_CLIENT_ID` to nothing turns the browser sign-in off (the token page
+/// is opened instead).
 pub fn client_id(given: Option<String>) -> Option<String> {
-    given
-        .or_else(|| std::env::var("GITSESSION_GITHUB_CLIENT_ID").ok())
-        .or_else(|| BUILT_IN_CLIENT_ID.map(str::to_string))
-        .map(|id| id.trim().to_string())
-        .filter(|id| !id.is_empty())
+    pick_client_id(
+        given,
+        std::env::var("GITSESSION_GITHUB_CLIENT_ID").ok(),
+        BUILT_IN_CLIENT_ID,
+    )
+}
+
+fn pick_client_id(
+    given: Option<String>,
+    env: Option<String>,
+    built_in: Option<&str>,
+) -> Option<String> {
+    let id = given
+        .or(env)
+        .or_else(|| built_in.map(str::to_string))
+        .unwrap_or_else(|| GITSESSION_APP.to_string());
+    Some(id.trim().to_string()).filter(|id| !id.is_empty())
 }
 
 /// GitHub's answer to the start of a sign-in.
@@ -70,7 +86,7 @@ fn refusal(v: &serde_json::Value) -> String {
                 .into()
         }
         "access_denied" => "The sign-in was declined on GitHub.".into(),
-        "expired_token" => "The code expired before it was approved: run gitsession login browser again.".into(),
+        "expired_token" => "The code expired before it was approved: start the sign-in again.".into(),
         other => {
             let said = text(v, "error_description");
             if said.is_empty() { format!("GitHub refused: {other}.") } else { said }
@@ -101,6 +117,49 @@ pub fn start(base: &str, client_id: &str, scopes: &str) -> Result<DeviceCode, St
     Ok(code)
 }
 
+/// What GitHub says when asked whether the code was approved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Poll {
+    /// Not yet: ask again after the interval.
+    Pending,
+    /// Not yet, and ask less often: every this long.
+    SlowDown(Duration),
+    /// Approved: the token.
+    Token(String),
+}
+
+/// Asks GitHub once whether the code was approved. For a program that can't wait in a
+/// loop (an IDE asks on its own timer); [`wait`] loops on it.
+pub fn poll(base: &str, client_id: &str, code: &DeviceCode) -> Result<Poll, String> {
+    let v = post(
+        &format!("{base}/login/oauth/access_token"),
+        &[
+            ("client_id", client_id),
+            ("device_code", &code.device_code),
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ],
+    )?;
+    if let Some(token) = v["access_token"].as_str().filter(|t| !t.is_empty()) {
+        return Ok(Poll::Token(token.to_string()));
+    }
+    match v["error"].as_str() {
+        Some("authorization_pending") => Ok(Poll::Pending),
+        // GitHub asks to wait longer between questions.
+        Some("slow_down") => Ok(Poll::SlowDown(
+            v["interval"]
+                .as_u64()
+                .map(Duration::from_secs)
+                .unwrap_or(code.interval + Duration::from_secs(5)),
+        )),
+        _ => Err(refusal(&v)),
+    }
+}
+
+/// The error for a code not approved in time.
+pub fn expired() -> String {
+    refusal(&serde_json::json!({"error": "expired_token"}))
+}
+
 /// Waits for the user to approve the code, asking GitHub every `interval` (as GitHub asks),
 /// and gives the token. `sleep` is how it waits (tests don't).
 pub fn wait(
@@ -113,30 +172,13 @@ pub fn wait(
     let mut interval = code.interval;
     loop {
         if started.elapsed() > code.expires_in {
-            return Err(refusal(&serde_json::json!({"error": "expired_token"})));
+            return Err(expired());
         }
         sleep(interval);
-        let v = post(
-            &format!("{base}/login/oauth/access_token"),
-            &[
-                ("client_id", client_id),
-                ("device_code", &code.device_code),
-                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-            ],
-        )?;
-        if let Some(token) = v["access_token"].as_str().filter(|t| !t.is_empty()) {
-            return Ok(token.to_string());
-        }
-        match v["error"].as_str() {
-            Some("authorization_pending") => {}
-            // GitHub asks to wait longer between questions.
-            Some("slow_down") => {
-                interval = v["interval"]
-                    .as_u64()
-                    .map(Duration::from_secs)
-                    .unwrap_or(interval + Duration::from_secs(5));
-            }
-            _ => return Err(refusal(&v)),
+        match poll(base, client_id, code)? {
+            Poll::Token(token) => return Ok(token),
+            Poll::Pending => {}
+            Poll::SlowDown(longer) => interval = longer,
         }
     }
 }
@@ -144,6 +186,31 @@ pub fn wait(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gitsessions_own_app_unless_another_is_given_or_it_is_turned_off() {
+        assert_eq!(
+            pick_client_id(None, None, None).as_deref(),
+            Some(GITSESSION_APP)
+        );
+        assert_eq!(
+            pick_client_id(None, None, Some("built")).as_deref(),
+            Some("built")
+        );
+        assert_eq!(
+            pick_client_id(None, Some("env".into()), Some("built")).as_deref(),
+            Some("env")
+        );
+        assert_eq!(
+            pick_client_id(Some("flag".into()), Some("env".into()), None).as_deref(),
+            Some("flag")
+        );
+        assert_eq!(
+            pick_client_id(None, Some(String::new()), None),
+            None,
+            "set to nothing: off"
+        );
+    }
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
