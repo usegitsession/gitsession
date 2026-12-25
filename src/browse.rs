@@ -27,31 +27,36 @@ fn account_and_token(name: &str) -> Result<(Account, String), String> {
     Ok((account, token))
 }
 
-/// What organizations are called on each host.
-fn org_word(account: &Account) -> &'static str {
+/// What organizations are called on each host: (one, many).
+fn org_words(account: &Account) -> (&'static str, &'static str) {
     if account.host == "github.com" {
-        "organizations"
+        ("organization", "organizations")
     } else {
-        "groups"
+        ("group", "groups")
     }
+}
+
+/// `n` with the singular or plural noun: "1 repo", "5 repos".
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// `gitsession orgs <account>`: each org/group the account can reach and its repo count.
 pub fn orgs(account: &str) -> Result<(), String> {
     let (account, token) = account_and_token(account)?;
-    let word = org_word(&account);
+    let (one, many) = org_words(&account);
     let orgs = remote::orgs(&account, &token)?;
     if orgs.is_empty() {
         println!(
-            "{} can reach no {word} on {}.",
+            "{} can reach no {many} on {}.",
             account.username, account.host
         );
         return Ok(());
     }
     println!(
-        "{} can reach {} {word} on {}:",
+        "{} can reach {} on {}:",
         account.username,
-        orgs.len(),
+        count(orgs.len(), one, many),
         account.host
     );
     let mut total = 0;
@@ -59,12 +64,16 @@ pub fn orgs(account: &str) -> Result<(), String> {
         match o.repos {
             Some(n) => {
                 total += n;
-                println!("  {:<40} {n} repos", o.name);
+                println!("  {:<40} {}", o.name, count(n, "repo", "repos"));
             }
             None => println!("  {}", o.name),
         }
     }
-    println!("\n{total} repositories across {} {word}.", orgs.len());
+    println!(
+        "\n{} across {}.",
+        count(total, "repository", "repositories"),
+        count(orgs.len(), one, many)
+    );
     Ok(())
 }
 
@@ -98,7 +107,10 @@ pub fn repos(account: &str, org: Option<&str>) -> Result<(), String> {
             repos.len()
         );
     } else {
-        println!("\n{} repositories{scope}.", repos.len());
+        println!(
+            "\n{}{scope}.",
+            count(repos.len(), "repository", "repositories")
+        );
     }
     Ok(())
 }
@@ -112,9 +124,24 @@ pub fn log(account: &str, repo: &str, branch: Option<&str>, limit: usize) -> Res
         println!("No commits found for {repo}{on}.");
         return Ok(());
     }
-    println!("{repo}{on} — latest {} commits:", commits.len());
+    println!(
+        "{repo}{on} — latest {}:",
+        count(commits.len(), "commit", "commits")
+    );
     for c in &commits {
         println!("  {}  {}  {}: {}", c.id, c.date, c.author, c.title);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::count;
+
+    #[test]
+    fn counts_use_the_singular_for_one() {
+        assert_eq!(count(1, "repo", "repos"), "1 repo");
+        assert_eq!(count(0, "repo", "repos"), "0 repos");
+        assert_eq!(count(5, "commit", "commits"), "5 commits");
+    }
 }
