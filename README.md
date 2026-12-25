@@ -15,6 +15,10 @@ gitsession switch-account work            # this terminal commits and pushes as 
 gitsession switch-account alice@github.com   # another terminal uses alice at the same time
 gitsession status                         # the account this terminal uses
 gitsession off                            # back to git's own settings
+
+gitsession orgs work                      # the orgs/groups it can reach, with repo counts
+gitsession repos work --org acme          # repos to clone, with https and ssh URLs
+gitsession log work acme/site --limit 10  # a repo's latest commits
 ```
 
 Signing in never signs another account out: each login adds its account, or updates it
@@ -90,6 +94,9 @@ It needs the repository secret `GITSESSION_RELEASE_TOKEN`: a fine-grained token,
 | `logout --all` | Signs out every account. |
 | `check [account]` (or `doctor`) | Checks that each account still works: its token with GitHub or GitLab, its SSH key with `ssh -T`, its GPG key in your keyring. Exits with an error if something doesn't. |
 | `token <account>` | Prints the account's token, for other tools: `GH_TOKEN=$(gitsession token work) gh pr list`. |
+| `orgs <account>` | Lists the organizations (GitHub) or groups (GitLab) the account can reach, each with how many repositories in it the account can see. |
+| `repos <account> [--org ORG]` | Lists the repositories the account can clone, with the https and ssh URL for each. `--org` narrows to one organization (GitHub) or group path (GitLab). |
+| `log <account> <repo> [--branch B] [--limit N]` | Shows a repository's latest commits on a branch. `repo` is `owner/name` on GitHub, the full project path on GitLab; `--limit` is 1–100 (default 20). |
 | `edit <account> [--name] [--email] [--user] [--ssh-key PATH \| --no-ssh-key] [--gpg-key FPR \| --no-gpg-key]` | Changes an account's details; the rest stays. |
 | `rename <account> <new-name>` (or `mv`) | Gives an account a new name; its token goes with it. |
 | `pin <account>` / `unpin` | Makes the repository you're in use an account in every terminal, and in the IDE when it is on "Git's own settings". The settings go in `.git/gitsession.config`, which the repository's config includes, so its own settings come back with `unpin`. A terminal switched to an account still uses that one. |
