@@ -55,6 +55,12 @@ first (`$env:GITSESSION_VERSION = 'v0.1.0'`):
 
 Running the installer again updates gitsession; the startup file keeps its one line.
 
+On macOS you can instead download `gitsession-macos-<arch>.pkg` from the
+[releases](https://github.com/usegitsession/gitsession/releases) and double-click it; it
+installs `gitsession` into `/usr/local/bin`. Run `gitsession init --install` once
+afterwards. (The package is not notarized yet, so the first time, allow it in System
+Settings > Privacy & Security.)
+
 From the source, with Rust: `cargo install --path crates/gitsession`. It builds on its
 own and needs nothing else from this repository.
 

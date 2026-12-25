@@ -83,6 +83,39 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         )],
     ),
     (
+        "orgs",
+        &[(
+            "gitsession orgs work",
+            "the organizations the account can reach, and each one's repo count",
+        )],
+    ),
+    (
+        "repos",
+        &[
+            (
+                "gitsession repos work",
+                "every repository, with URLs to clone",
+            ),
+            (
+                "gitsession repos work --org acme",
+                "only the repositories in one organization or group",
+            ),
+        ],
+    ),
+    (
+        "log",
+        &[
+            (
+                "gitsession log work acme/site",
+                "the latest commits on the default branch",
+            ),
+            (
+                "gitsession log work acme/site --branch dev --limit 50",
+                "50 commits from another branch",
+            ),
+        ],
+    ),
+    (
         "edit",
         &[
             (

@@ -25,7 +25,7 @@ pub fn check(host: &str, token: &str) -> Result<Profile, String> {
     }
 }
 
-fn get(url: &str, header: (&str, &str)) -> Result<(u16, serde_json::Value), String> {
+pub(crate) fn get(url: &str, header: (&str, &str)) -> Result<(u16, serde_json::Value), String> {
     let mut resp = ureq::get(url)
         .config()
         .http_status_as_error(false)
@@ -41,7 +41,7 @@ fn get(url: &str, header: (&str, &str)) -> Result<(u16, serde_json::Value), Stri
     Ok((status, serde_json::from_str(&body).unwrap_or_default()))
 }
 
-fn refused(host: &str, status: u16) -> String {
+pub(crate) fn refused(host: &str, status: u16) -> String {
     match status {
         401 => format!("{host} rejected this token: it is wrong, expired or revoked."),
         403 => format!("{host} refused this token (rate limit or missing scope)."),

@@ -1,5 +1,6 @@
 //! `gitsession`: sign in several git accounts on one computer, and pick one per terminal.
 
+mod browse;
 mod help;
 mod login;
 mod manage;
@@ -87,6 +88,33 @@ enum Command {
     Token {
         /// The account, as `gitsession list active-accounts` names it.
         account: String,
+    },
+    /// List the organizations (GitHub) or groups (GitLab) an account can reach, each with
+    /// how many repositories in it the account can see.
+    Orgs {
+        /// The account, as `gitsession list active-accounts` names it.
+        account: String,
+    },
+    /// List the repositories an account can clone, with the https and ssh URLs for each.
+    Repos {
+        /// The account, as `gitsession list active-accounts` names it.
+        account: String,
+        /// Only repositories in this organization (GitHub) or group path (GitLab).
+        #[arg(long)]
+        org: Option<String>,
+    },
+    /// Show a repository's latest commits on a branch.
+    Log {
+        /// The account, as `gitsession list active-accounts` names it.
+        account: String,
+        /// The repository: `owner/name` on GitHub, the full project path on GitLab.
+        repo: String,
+        /// The branch (default: the repository's default branch).
+        #[arg(long)]
+        branch: Option<String>,
+        /// How many commits to show (1–100).
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
     },
     /// Change an account's details: the name and email its commits use, its SSH or GPG key.
     Edit {
@@ -245,6 +273,14 @@ fn run(command: Command) -> Result<(), String> {
         }
         Command::Check { account } => manage::check(account.as_deref()),
         Command::Token { account } => manage::token(&account),
+        Command::Orgs { account } => browse::orgs(&account),
+        Command::Repos { account, org } => browse::repos(&account, org.as_deref()),
+        Command::Log {
+            account,
+            repo,
+            branch,
+            limit,
+        } => browse::log(&account, &repo, branch.as_deref(), limit),
         Command::Edit {
             account,
             name,
