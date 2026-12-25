@@ -102,10 +102,10 @@ It needs the repository secret `GITSESSION_RELEASE_TOKEN`: a fine-grained token,
 | `pin <account>` / `unpin` | Makes the repository you're in use an account in every terminal, and in the IDE when it is on "Git's own settings". The settings go in `.git/gitsession.config`, which the repository's config includes, so its own settings come back with `unpin`. A terminal switched to an account still uses that one. |
 | `completions <shell>` | Prints tab completion for bash, zsh, fish, PowerShell or elvish. |
 | `help [command]` | Every command, its arguments and examples; or one command in full. `gitsession` on its own shows the same page. |
-| `list [--json]` | Lists every account. `*` marks the one this terminal uses; an account whose token is gone says so. |
+| `list [--json]` (or `ls`) | Lists every account. `*` marks the one this terminal uses; an account whose token is gone says so. |
 | `list active-accounts` | Lists the accounts signed in whose token is still saved: the ones you can switch to. |
 | `switch-account <account>` / `off` | Switches this terminal to an account (also `use` or `switch`), or back to git's own settings. Needs the shell function: `init --install`. |
-| `status` | Shows the account this terminal uses. |
+| `status` (or `whoami`) | Shows the account this terminal uses. |
 | `env <account> [--shell S]` | Prints the variables, for use without the shell function: `eval "$(gitsession env work)"`. |
 | `shell <account>` | Opens a new shell that uses the account. |
 | `exec <account> -- <command>` | Runs one command as the account, for example `gitsession exec work -- git push`. |
