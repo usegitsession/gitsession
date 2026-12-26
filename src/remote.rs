@@ -61,24 +61,44 @@ fn auth(host: &str, token: &str) -> (String, String) {
     }
 }
 
-/// Fetch one JSON array from `url` (no paging), erroring on a non-200 answer.
-fn fetch_array(url: &str, host: &str, token: &str) -> Result<Vec<Value>, String> {
+/// The error for a non-200 answer. A 404 means the thing asked for is missing or hidden from
+/// this account, so `missing` (when given) says what that thing was instead of the bare code.
+fn failure(host: &str, status: u16, missing: Option<&str>) -> String {
+    match (status, missing) {
+        (404, Some(what)) => format!("{host} has no {what}, or this account cannot see it."),
+        _ => refused(host, status),
+    }
+}
+
+/// Fetch one JSON array from `url` (no paging), erroring on a non-200 answer. `missing`
+/// names what was asked for, for the 404 message.
+fn fetch_array(
+    url: &str,
+    host: &str,
+    token: &str,
+    missing: Option<&str>,
+) -> Result<Vec<Value>, String> {
     let (hk, hv) = auth(host, token);
     let (status, body) = get(url, (&hk, &hv))?;
     if status != 200 {
-        return Err(refused(host, status));
+        return Err(failure(host, status, missing));
     }
     Ok(body.as_array().cloned().unwrap_or_default())
 }
 
 /// Page through a list endpoint, gathering every item up to [`MAX_PAGES`] pages. The second
 /// value is `true` when the cap was hit and there may be more.
-fn fetch_pages(base: &str, host: &str, token: &str) -> Result<(Vec<Value>, bool), String> {
+fn fetch_pages(
+    base: &str,
+    host: &str,
+    token: &str,
+    missing: Option<&str>,
+) -> Result<(Vec<Value>, bool), String> {
     let mut all = Vec::new();
     for page in 1..=MAX_PAGES {
         let sep = if base.contains('?') { '&' } else { '?' };
         let url = format!("{base}{sep}per_page={PER_PAGE}&page={page}");
-        let items = fetch_array(&url, host, token)?;
+        let items = fetch_array(&url, host, token, missing)?;
         let full = items.len() == PER_PAGE;
         all.extend(items);
         if !full {
@@ -95,12 +115,12 @@ fn fetch_pages(base: &str, host: &str, token: &str) -> Result<(Vec<Value>, bool)
 pub fn orgs(account: &Account, token: &str) -> Result<Vec<Org>, String> {
     let host = &account.host;
     if is_github(account) {
-        let (items, _) = fetch_pages("https://api.github.com/user/orgs", host, token)?;
+        let (items, _) = fetch_pages("https://api.github.com/user/orgs", host, token, None)?;
         github_org_logins(&items)
             .into_iter()
             .map(|login| {
                 let url = format!("https://api.github.com/orgs/{login}/repos");
-                let (repos, _) = fetch_pages(&url, host, token)?;
+                let (repos, _) = fetch_pages(&url, host, token, None)?;
                 Ok(Org {
                     name: login,
                     repos: Some(repos.len()),
@@ -109,12 +129,12 @@ pub fn orgs(account: &Account, token: &str) -> Result<Vec<Org>, String> {
             .collect()
     } else {
         let base = format!("https://{host}/api/v4/groups?min_access_level=10");
-        let (items, _) = fetch_pages(&base, host, token)?;
+        let (items, _) = fetch_pages(&base, host, token, None)?;
         gitlab_groups(&items)
             .into_iter()
             .map(|(path, id)| {
                 let url = format!("https://{host}/api/v4/groups/{id}/projects");
-                let (repos, _) = fetch_pages(&url, host, token)?;
+                let (repos, _) = fetch_pages(&url, host, token, None)?;
                 Ok(Org {
                     name: path,
                     repos: Some(repos.len()),
@@ -139,14 +159,16 @@ pub fn repos(
             Some(o) => format!("https://api.github.com/orgs/{o}/repos"),
             None => "https://api.github.com/user/repos?affiliation=owner,collaborator,organization_member".to_string(),
         };
-        let (items, capped) = fetch_pages(&base, host, token)?;
+        let missing = org.map(|o| format!("organization {o}"));
+        let (items, capped) = fetch_pages(&base, host, token, missing.as_deref())?;
         Ok((github_repos(&items), capped))
     } else {
         let base = match org {
             Some(o) => format!("https://{host}/api/v4/groups/{}/projects", encode_path(o)),
             None => format!("https://{host}/api/v4/projects?membership=true"),
         };
-        let (items, capped) = fetch_pages(&base, host, token)?;
+        let missing = org.map(|o| format!("group {o}"));
+        let (items, capped) = fetch_pages(&base, host, token, missing.as_deref())?;
         Ok((gitlab_repos(&items), capped))
     }
 }
@@ -164,12 +186,18 @@ pub fn commits(
 ) -> Result<Vec<Commit>, String> {
     let host = &account.host;
     let limit = limit.clamp(1, MAX_LOG);
+    // A 404 can't tell a missing repository from a missing branch, so name both.
+    let missing = match branch {
+        Some(b) => format!("repository {repo} with a branch {b}"),
+        None => format!("repository {repo}"),
+    };
+    let missing = Some(missing.as_str());
     if is_github(account) {
         let mut url = format!("https://api.github.com/repos/{repo}/commits?per_page={limit}");
         if let Some(b) = branch {
             url.push_str(&format!("&sha={}", encode_component(b)));
         }
-        Ok(github_commits(&fetch_array(&url, host, token)?))
+        Ok(github_commits(&fetch_array(&url, host, token, missing)?))
     } else {
         let mut url = format!(
             "https://{host}/api/v4/projects/{}/repository/commits?per_page={limit}",
@@ -178,7 +206,7 @@ pub fn commits(
         if let Some(b) = branch {
             url.push_str(&format!("&ref_name={}", encode_component(b)));
         }
-        Ok(gitlab_commits(&fetch_array(&url, host, token)?))
+        Ok(gitlab_commits(&fetch_array(&url, host, token, missing)?))
     }
 }
 
@@ -357,6 +385,27 @@ mod tests {
         let got = gitlab_repos(repos.as_array().unwrap());
         assert_eq!(got[0].full_name, "acme/team/api");
         assert!(!got[0].private, "public visibility is not private");
+    }
+
+    #[test]
+    fn a_404_names_what_was_missing() {
+        assert_eq!(
+            failure(
+                "github.com",
+                404,
+                Some("repository acme/site with a branch dev")
+            ),
+            "github.com has no repository acme/site with a branch dev, or this account cannot see it."
+        );
+        // Without a description, and for other codes, the old messages stay.
+        assert_eq!(
+            failure("github.com", 404, None),
+            "github.com answered HTTP 404."
+        );
+        assert_eq!(
+            failure("github.com", 401, Some("repository acme/site")),
+            "github.com rejected this token: it is wrong, expired or revoked."
+        );
     }
 
     #[test]

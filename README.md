@@ -3,8 +3,8 @@
 Several git accounts on one computer, all signed in at once. Each terminal can use a different account.
 
 ```sh
-gitsession login                          # sign in with a personal access token
-gitsession login browser                  # or: press Enter, approve in the browser
+gitsession login                          # sign in in your browser: press Enter, approve
+gitsession login token                    # or: paste a personal access token
 gitsession login ssh-key                  # or: make an SSH key, add it to the account
 gitsession login gpg-key                  # sign this account's commits with a new GPG key
 gitsession login --as work                # another account, named "work"
@@ -86,7 +86,8 @@ It needs the repository secret `GITSESSION_RELEASE_TOKEN`: a fine-grained token,
 
 | Command | What it does |
 |---|---|
-| `login [--host H] [--user U] [--as NAME] [--name N] [--email E] [--ssh-key PATH] [--with-token] [--no-verify]` | Signs in an account with a token. On GitHub and GitLab the token is checked, and the user name, name and email are read from it. |
+| `login [--host H] [--user U] [--as NAME] [--name N] [--email E] [--ssh-key PATH] [--with-token] [--no-verify]` | Signs in an account. On GitHub and GitLab this is `login browser`; with `--with-token`, or on another host, it is `login token`. |
+| `login token` | Signs in an account with a token you paste (or pipe in with `--with-token`). On GitHub and GitLab the token is checked, and the user name, name and email are read from it. |
 | `login browser [--client-id ID]` | Signs in through the browser. With a GitHub OAuth App (below): shows a code, opens github.com/login/device when you press Enter, and gets the token when you approve. Without one: opens the new-token page with the right boxes ticked, and you paste the token. |
 | `login ssh-key [--ssh-key PATH] [--no-passphrase]` | Makes an ed25519 key (`~/.ssh/gitsession_<account>`, or uses the one given), prints it, copies it, and lists the steps to add it (GitHub: Settings → SSH and GPG keys → New SSH key). Press Enter to open that page, and Enter again to check the host knows the key. The account then uses it for SSH remotes; it needs no token. |
 | `login gpg-key [--no-passphrase]` | Makes a GPG key for the account's name and email (ed25519, two years), prints it, copies it, and lists the steps to add it (GitHub: Settings → SSH and GPG keys → New GPG key). The account's commits and tags are then signed with it. |

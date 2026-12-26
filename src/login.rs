@@ -12,12 +12,11 @@ use gitsession::{Account, Store, device, tokens, verify};
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
 pub enum Method {
-    /// Paste a personal access token (the default).
-    #[default]
+    /// Paste a personal access token (the default with --with-token, or on other hosts).
     Token,
-    /// Sign in in your browser: press Enter, approve, done.
+    /// Sign in in your browser: press Enter, approve, done (the default on GitHub and GitLab).
     Browser,
     /// Make an SSH key for the account; add it to the account's settings.
     SshKey,
@@ -27,7 +26,7 @@ pub enum Method {
 
 #[derive(Args)]
 pub struct LoginArgs {
-    /// How to sign in: token (the default), browser, ssh-key or gpg-key.
+    /// How to sign in: browser (the default on GitHub and GitLab), token, ssh-key or gpg-key.
     #[arg(value_enum)]
     method: Option<Method>,
     /// The git host.
@@ -72,7 +71,10 @@ pub fn run(a: LoginArgs) -> Result<(), String> {
     if let Some(problem) = Store::open().problem() {
         return Err(problem.to_string());
     }
-    match a.method.unwrap_or_default() {
+    match a
+        .method
+        .unwrap_or_else(|| default_method(a.with_token, &host))
+    {
         Method::Token => {
             let token = typed_token(&a, &host)?;
             with_token(&a, &host, token)
@@ -83,6 +85,17 @@ pub fn run(a: LoginArgs) -> Result<(), String> {
         }
         Method::SshKey => ssh_key(&a, &host),
         Method::GpgKey => gpg_key(&a, &host),
+    }
+}
+
+/// How `gitsession login` signs in when no way is named: in the browser where gitsession
+/// can open a sign-in page for the host (GitHub, GitLab), else by pasting a token. A token
+/// given on standard input (`--with-token`) is always used as it is.
+fn default_method(with_token: bool, host: &str) -> Method {
+    if with_token || token_page(host).is_none() {
+        Method::Token
+    } else {
+        Method::Browser
     }
 }
 
@@ -635,4 +648,19 @@ fn read_hidden(prompt: &str) -> Result<String, String> {
     }
     read.map_err(|e| e.to_string())?;
     Ok(line.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Method, default_method};
+
+    #[test]
+    fn login_signs_in_in_the_browser_unless_told_otherwise() {
+        assert_eq!(default_method(false, "github.com"), Method::Browser);
+        assert_eq!(default_method(false, "gitlab.example.com"), Method::Browser);
+        // A token piped in is used as it is, as scripts expect.
+        assert_eq!(default_method(true, "github.com"), Method::Token);
+        // A host gitsession can't open a sign-in page for: paste a token.
+        assert_eq!(default_method(false, "git.example.com"), Method::Token);
+    }
 }

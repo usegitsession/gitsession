@@ -10,12 +10,15 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     (
         "login",
         &[
-            ("gitsession login", "paste a personal access token"),
+            (
+                "gitsession login",
+                "sign in in your browser (GitHub, GitLab)",
+            ),
             (
                 "gitsession login --as work",
                 "another account, named \"work\"",
             ),
-            ("gitsession login browser", "make the token in your browser"),
+            ("gitsession login token", "paste a personal access token"),
             (
                 "gitsession login ssh-key --as work",
                 "make an SSH key and add it to the account",
