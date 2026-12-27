@@ -1,0 +1,216 @@
+name: release
+
+# gitsession's release. This file lives at crates/gitsession/.github/workflows/release.yml in
+# the monorepo, where GitHub ignores it (Actions only reads the repo-root .github). The mirror
+# sync maps crates/gitsession/ to the root of https://github.com/usegitsession/gitsession, so
+# there it becomes .github/workflows/release.yml. It runs in that public repository, where
+# Actions is free.
+#
+# Builds the gitsession command line program for macOS, Linux and Windows, and publishes a
+# GitHub release in this repository, where the installers download it:
+#
+#   curl -fsSL https://github.com/usegitsession/gitsession/releases/latest/download/install.sh | sh
+#   irm https://github.com/usegitsession/gitsession/releases/latest/download/install.ps1 | iex
+#
+#   git tag v0.2.1 && git push origin v0.2.1   -> build and publish release v0.2.1
+#   Actions > release > Run workflow           -> build only (files kept as run artifacts)
+#   Pushes to main                             -> build and test only
+#
+# The tag's version must be the one in Cargo.toml. File names are fixed: install.sh and
+# install.ps1 expect exactly these.
+#
+# macOS signing and notarization are optional. Set these repository secrets to produce a
+# Developer ID-signed, notarized and stapled binary and .pkg; leave them unset and the
+# macOS build is ad-hoc signed with an unsigned installer:
+#
+#   MACOS_CERT_P12              base64 of a .p12 holding the Developer ID
+#                              Application and Developer ID Installer certs
+#   MACOS_CERT_PASSWORD        the .p12 export password
+#   MACOS_SIGN_IDENTITY_APP    e.g. "Developer ID Application: Name (TEAMID)"
+#   MACOS_SIGN_IDENTITY_INSTALLER  e.g. "Developer ID Installer: Name (TEAMID)"
+#   MACOS_NOTARY_APPLE_ID      the developer account's Apple ID (an email)
+#   MACOS_NOTARY_PASSWORD      an app-specific password for that Apple ID
+#   MACOS_NOTARY_TEAM_ID       the 10-character Apple Developer Team ID
+
+on:
+  push:
+    tags: ['v*']
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.asset }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            asset: gitsession-macos-arm64.tar.gz
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+            asset: gitsession-macos-x64.tar.gz
+          # musl: one static program that runs on any Linux, whatever its glibc.
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            asset: gitsession-linux-x64.tar.gz
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            asset: gitsession-linux-arm64.tar.gz
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: gitsession-windows-x64.zip
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag's version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          crate="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          [ "$tag" = "$crate" ] || { echo "::error::Tag says $tag, Cargo.toml says $crate"; exit 1; }
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gitsession-${{ matrix.target }}
+
+      - name: Install musl
+        if: contains(matrix.target, 'musl')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          # ring's C code, built with the musl C compiler.
+          echo "CC_${TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
+        env:
+          TARGET: ${{ matrix.target }}
+
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked --bin gitsession --target ${{ matrix.target }}
+
+      - name: Test
+        # The end-to-end tests run the real program with the real git, here on each system.
+        if: "!contains(matrix.target, 'windows') && !contains(matrix.target, 'x86_64-apple')"
+        shell: bash
+        run: cargo test --release --locked --target ${{ matrix.target }}
+
+      - name: Import the macOS signing certificate
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: sh .github/scripts/macos-keychain-import.sh
+
+      - name: Package
+        shell: bash
+        env:
+          MACOS_SIGN_IDENTITY_APP: ${{ secrets.MACOS_SIGN_IDENTITY_APP }}
+          MACOS_SIGN_IDENTITY_INSTALLER: ${{ secrets.MACOS_SIGN_IDENTITY_INSTALLER }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          out="target/${{ matrix.target }}/release"
+          asset="${{ matrix.asset }}"
+          stage="$RUNNER_TEMP/stage"; rm -rf "$stage"; mkdir -p "$stage" dist
+          case "${{ matrix.target }}" in
+            *-windows-*)
+              cp "$out/gitsession.exe" "$stage/"
+              (cd "$stage" && 7z a -tzip "$GITHUB_WORKSPACE/dist/$asset" gitsession.exe >/dev/null)
+              ;;
+            *)
+              cp "$out/gitsession" "$stage/"
+              strip "$stage/gitsession" || true
+              if [ "$RUNNER_OS" = macOS ]; then
+                if [ -n "${MACOS_SIGN_IDENTITY_APP:-}" ]; then
+                  # Developer ID signature with a hardened runtime, as notarization requires.
+                  codesign --force --options runtime --timestamp \
+                    --sign "$MACOS_SIGN_IDENTITY_APP" "$stage/gitsession"
+                else
+                  codesign --force --sign - "$stage/gitsession"
+                fi
+              fi
+              "$stage/gitsession" --version || [ "${{ matrix.target }}" = x86_64-apple-darwin ]
+              tar -czf "dist/$asset" -C "$stage" gitsession
+              # On macOS, also a .pkg installer that puts gitsession in /usr/local/bin.
+              # Signed with a Developer ID Installer identity when
+              # MACOS_SIGN_IDENTITY_INSTALLER is set, otherwise unsigned. A bare binary
+              # cannot be stapled, so notarize and staple the .pkg that carries it
+              # (a no-op without notary credentials).
+              if [ "$RUNNER_OS" = macOS ]; then
+                version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+                pkg="dist/${asset%.tar.gz}.pkg"
+                sh install/build-macos-pkg.sh "$stage/gitsession" "$version" "$pkg"
+                sh .github/scripts/macos-notarize.sh "$pkg"
+              fi
+              ;;
+          esac
+          cd dist
+          for f in *; do
+            case "$f" in *.sha256) continue ;; esac
+            if command -v sha256sum >/dev/null; then sha256sum "$f" > "$f.sha256"
+            else shasum -a 256 "$f" > "$f.sha256"; fi
+          done
+          ls -l
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          cp install/install.sh install/install.ps1 dist/
+          ls -l dist
+          notes="gitsession ${tag#v}: several git accounts on one computer, one per terminal.
+
+          Install on macOS or Linux:
+
+              curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install.sh | sh
+
+          Install on Windows (PowerShell):
+
+              irm https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install.ps1 | iex
+
+          Or download the file for your system below and put gitsession on your PATH."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* --title "gitsession ${tag#v}" --notes "$notes"
+          fi

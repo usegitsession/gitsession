@@ -70,17 +70,19 @@ own and needs nothing else from this repository.
 
 ### Releasing
 
-`.github/workflows/gitsession-release.yml` builds macOS (Apple silicon and Intel), Linux
-(x64 and arm64, static) and Windows, and publishes them with the installers to
-usegitsession/gitsession:
+`.github/workflows/release.yml` in
+[usegitsession/gitsession](https://github.com/usegitsession/gitsession) builds macOS
+(Apple silicon and Intel), Linux (x64 and arm64, static) and Windows, and publishes them
+with the installers as a release of that repository. Every push to its `main` builds and
+tests; a `v*` tag also publishes:
 
 ```sh
-# after setting version = "X.Y.Z" in crates/gitsession/Cargo.toml, on main:
-git tag gitsession-vX.Y.Z && git push origin gitsession-vX.Y.Z
+# in usegitsession/gitsession, after version = "X.Y.Z" in Cargo.toml is on main:
+git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
-It needs the repository secret `GITSESSION_RELEASE_TOKEN`: a fine-grained token, owner
-`usegitsession`, access to `usegitsession/gitsession` only, Contents: Read and write.
+It needs no secrets: it publishes with the workflow's own token. The macOS signing secrets
+listed at the top of the workflow are optional.
 
 ## Commands
 
